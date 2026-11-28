@@ -20,7 +20,7 @@ fun Context.findActivity(): Activity? {
 }
 
 object Billing {
-    private const val SKU = "remove_ads"
+    private const val SKU = "NoAds"
     private const val PREFS = "shapix_prefs"
     private const val KEY = "ads_removed"
 
