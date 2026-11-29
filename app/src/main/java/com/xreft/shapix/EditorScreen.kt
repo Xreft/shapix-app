@@ -285,6 +285,16 @@ fun EditorScreen(lang: Lang, onLang: (Lang) -> Unit) {
                     }
                 }
 
+                Spacer(Modifier.height(10.dp))
+                if (!Billing.adsRemoved) {
+                    OutlinedButton(
+                        onClick = { ctx.findActivity()?.let { a -> Billing.buy(a) { key -> say(key) } } },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(t("removeAdsBtn")) }
+                } else {
+                    Text(t("removeAdsDone"), color = TEAL, fontSize = 12.sp)
+                }
+                
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
@@ -307,7 +317,7 @@ fun EditorScreen(lang: Lang, onLang: (Lang) -> Unit) {
             Text(t("footerText"), color = MUTED, fontSize = 11.sp, modifier = Modifier.fillMaxWidth())
         }
 
-        BannerAd(Ads.BANNER_ID)
+        if (!Billing.adsRemoved) BannerAd(Ads.BANNER_ID)
     }
 }
 
