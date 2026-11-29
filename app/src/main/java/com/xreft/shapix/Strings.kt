@@ -12,7 +12,7 @@ fun tr(lang: Lang, key: String): String =
 
 val STRINGS: Map<Lang, Map<String, String>> = mapOf(
     Lang.Ar to mapOf(
-        "appName" to "قصّاص", "tag" to "نسخة 1.2 • يعمل على جهازك", "titleSub" to "محرر الصور",
+        "appName" to "قصّاص", "tag" to "نسخة1.2 • يعمل على جهازك", "titleSub" to "محرر الصور",
         "subtitle" to "اختر صورتك، حدد الشكل، ارسم وأضف فلاتر، ثم احفظها بخلفية شفافة.",
         "toolsHeading" to "أدوات التحرير", "dropTitle" to "اضغط لاختيار صورة",
         "dropHint" to "PNG وJPEG وWebP وGIF ثابت • حد 20 ميغابايت",
