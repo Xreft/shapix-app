@@ -9,7 +9,7 @@ android {
     defaultConfig {
         applicationId = "com.xreft.shapix"
         minSdk = 29; targetSdk = 34
-        versionCode = 3; versionName = "1.2"
+        versionCode = 4; versionName = "2.0-dev"
         val marketApplicationId = "ir.mservices.market"
         val marketBindAddress = "ir.mservices.market.InAppBillingService.BIND"
         manifestPlaceholders["marketApplicationId"] = marketApplicationId
