@@ -4,8 +4,6 @@ package com.xreft.shapix
 
 import android.graphics.Bitmap
 import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.Canvas as AndroidCanvas
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -32,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 val BG = Color(0xFF0B1020)
@@ -45,15 +44,25 @@ private val PALETTE = listOf(
     0xFF39C7FF, 0xFF8C6BFF, 0xFFFFFFFF, 0xFF111111
 )
 private val SHAPES = listOf(
-    Triple(ShapeType.Circle, "●", "shapeCircle"), Triple(ShapeType.Triangle, "▲", "shapeTriangle"),
-    Triple(ShapeType.Square, "■", "shapeSquare"), Triple(ShapeType.Rounded, "▢", "shapeRounded"),
-    Triple(ShapeType.Star, "★", "shapeStar"), Triple(ShapeType.Hexagon, "⬡", "shapeHexagon")
+    Triple(ShapeType.Rect, "▭", "shapeRect"), Triple(ShapeType.Circle, "●", "shapeCircle"),
+    Triple(ShapeType.Triangle, "▲", "shapeTriangle"), Triple(ShapeType.Square, "■", "shapeSquare"),
+    Triple(ShapeType.Rounded, "▢", "shapeRounded"), Triple(ShapeType.Star, "★", "shapeStar"),
+    Triple(ShapeType.Hexagon, "⬡", "shapeHexagon")
 )
 private val FILTERS = listOf(
     FilterType.None to "filterNone", FilterType.Bw to "filterBw", FilterType.Sepia to "filterSepia",
     FilterType.Invert to "filterInvert", FilterType.Vintage to "filterVintage",
     FilterType.Cool to "filterCool", FilterType.Warm to "filterWarm"
 )
+
+private fun ratioLabel(r: Ratio) = when (r) {
+    Ratio.R11 -> "1:1"
+    Ratio.R34 -> "3:4"
+    Ratio.R23 -> "2:3"
+    Ratio.R43 -> "4:3"
+    Ratio.R169 -> "16:9"
+    Ratio.Orig -> ""
+}
 
 @Composable
 fun EditorScreen(lang: Lang, onLang: (Lang) -> Unit) {
@@ -67,19 +76,12 @@ fun EditorScreen(lang: Lang, onLang: (Lang) -> Unit) {
     var drawMode by remember { mutableStateOf(false) }
     var drawColor by remember { mutableStateOf(PALETTE[0].toInt()) }
     var brushSize by remember { mutableFloatStateOf(8f) }
-    var tick by remember { mutableIntStateOf(0) }
+    var live by remember { mutableStateOf<Stroke?>(null) }
     var exportSize by remember { mutableIntStateOf(800) }
     var exportFmt by remember { mutableStateOf(ExportFormat.Png) }
     var saveCount by remember { mutableIntStateOf(0) }
 
-    val drawBmp = remember { Bitmap.createBitmap(W, W, Bitmap.Config.ARGB_8888) }
-    val drawCanvas = remember { AndroidCanvas(drawBmp) }
-    val undo = remember { ArrayDeque<Bitmap>() }
-    val brush = remember {
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
-        }
-    }
+    val previewRect = remember { Paint().apply { color = 0x22FFFFFF } }
     val src = remember(original, s.blur) { original?.fastBlur(s.blur) }
 
     fun say(key: String) {
@@ -87,31 +89,18 @@ fun EditorScreen(lang: Lang, onLang: (Lang) -> Unit) {
         Toast.makeText(ctx, tr(lang, key), Toast.LENGTH_SHORT).show()
     }
     fun upd(n: EditorState) { s = original?.let { clamp(n, it) } ?: n }
-    fun pushUndo() {
-        undo.addLast(drawBmp.copy(Bitmap.Config.ARGB_8888, false))
-        if (undo.size > 20) undo.removeFirst()
-    }
-    fun doUndo() {
-        undo.removeLastOrNull()?.let {
-            drawCanvas.drawColor(0, PorterDuff.Mode.CLEAR)
-            drawCanvas.drawBitmap(it, 0f, 0f, null)
-            tick++
-        }
-    }
-    fun clearDraw() { drawCanvas.drawColor(0, PorterDuff.Mode.CLEAR); undo.clear(); tick++ }
+    fun undoStroke() { if (s.strokes.isNotEmpty()) s = s.copy(strokes = s.strokes.dropLast(1)) }
+    fun clearDraw() { s = s.copy(strokes = emptyList()) }
     fun resetAll() {
-        s = s.copy(
-            zoom = 1f, rotation = 0f, size = .9f, x = 0f, y = 0f, flipX = false, flipY = false,
-            filter = FilterType.None, brightness = 100f, contrast = 100f, saturate = 100f, blur = 0f
-        )
-        clearDraw(); say("msgReset")
+        s = EditorState(shape = s.shape, ratio = s.ratio, transparent = s.transparent, bg = s.bg)
+        say("msgReset")
     }
     fun doSave(share: Boolean) {
         val b = src
         if (b == null) { say("msgExportFail"); return }
         val st = if (exportFmt == ExportFormat.Jpeg && s.transparent)
             s.copy(transparent = false, bg = 0xFFFFFFFF.toInt()) else s
-        val uri = ImageIO.save(ctx, export(st, b, drawBmp, exportSize), fileName, exportFmt)
+        val uri = ImageIO.save(ctx, export(st, b, exportSize), fileName, exportFmt)
         if (uri == null) { say("msgExportFail"); return }
         if (share) {
             ImageIO.share(ctx, uri, exportFmt.mime)
@@ -126,8 +115,8 @@ fun EditorScreen(lang: Lang, onLang: (Lang) -> Unit) {
         if (uri != null) when (val r = ImageIO.load(ctx, uri)) {
             is ImageIO.Load.Ok -> {
                 original = r.bmp; fileName = r.name
-                s = EditorState(shape = s.shape, transparent = s.transparent, bg = s.bg)
-                clearDraw(); say("msgUploaded")
+                s = EditorState(shape = s.shape, ratio = s.ratio, transparent = s.transparent, bg = s.bg)
+                say("msgUploaded")
             }
             is ImageIO.Load.Err -> say(r.key)
         }
@@ -148,48 +137,60 @@ fun EditorScreen(lang: Lang, onLang: (Lang) -> Unit) {
         ) {
             Canvas(
                 Modifier.fillMaxSize().pointerInput(drawMode, original) {
-                    if (original == null) return@pointerInput
-                    val k = W / size.width.toFloat()
+                    val img = original ?: return@pointerInput
+                    val bw = size.width.toFloat()
+                    val bh = size.height.toFloat()
                     if (!drawMode) {
                         detectTransformGestures { centroid, pan, zoom, _ ->
-                            val cx = centroid.x * k - W / 2f
-                            val cy = centroid.y * k - W / 2f
+                            val cs = canvasSize(s, img)
+                            val kk = min(bw / cs.w, bh / cs.h)
+                            val cx = (centroid.x - bw / 2f) / kk
+                            val cy = (centroid.y - bh / 2f) / kk
                             val nz = (s.zoom * zoom).coerceIn(0.5f, 3f)
                             val r = nz / s.zoom
                             upd(s.copy(
                                 zoom = nz,
-                                x = cx + (s.x - cx) * r + pan.x * k,
-                                y = cy + (s.y - cy) * r + pan.y * k
+                                x = cx + (s.x - cx) * r + pan.x / kk,
+                                y = cy + (s.y - cy) * r + pan.y / kk
                             ))
                         }
                     } else {
-                        var last = Offset.Zero
+                        fun norm(o: Offset): Offset {
+                            val cs = canvasSize(s, img)
+                            val kk = min(bw / cs.w, bh / cs.h)
+                            val ox = (bw - cs.w * kk) / 2f
+                            val oy = (bh - cs.h * kk) / 2f
+                            return Offset((o.x - ox) / (cs.w * kk), (o.y - oy) / (cs.h * kk))
+                        }
                         detectDragGestures(
                             onDragStart = { o ->
-                                pushUndo()
-                                last = o * k
-                                brush.color = drawColor; brush.strokeWidth = brushSize
-                                drawCanvas.drawPoint(last.x, last.y, brush)
-                                tick++
+                                val n = norm(o)
+                                live = Stroke(drawColor, brushSize / W, listOf(n.x, n.y))
                             },
                             onDrag = { change, _ ->
                                 change.consume()
-                                val p = change.position * k
-                                brush.color = drawColor; brush.strokeWidth = brushSize
-                                drawCanvas.drawLine(last.x, last.y, p.x, p.y, brush)
-                                last = p; tick++
-                            }
+                                val n = norm(change.position)
+                                live = live?.let { it.copy(pts = it.pts + n.x + n.y) }
+                            },
+                            onDragEnd = {
+                                live?.let { st -> upd(s.copy(strokes = s.strokes + st)) }
+                                live = null
+                            },
+                            onDragCancel = { live = null }
                         )
                     }
                 }
             ) {
-                val redraw = tick
                 val b = src
                 if (b != null) drawIntoCanvas { c ->
                     val nc = c.nativeCanvas
-                    val k = size.width / W
-                    nc.save(); nc.scale(k, k)
-                    render(nc, s, b, drawBmp)
+                    val cs = canvasSize(s, b)
+                    val kk = min(size.width / cs.w, size.height / cs.h)
+                    nc.save()
+                    nc.translate((size.width - cs.w * kk) / 2f, (size.height - cs.h * kk) / 2f)
+                    nc.scale(kk, kk)
+                    nc.drawRect(0f, 0f, cs.w, cs.h, previewRect)
+                    render(nc, s, b, live)
                     nc.restore()
                 }
             }
@@ -211,6 +212,14 @@ fun EditorScreen(lang: Lang, onLang: (Lang) -> Unit) {
         ) {
             Panel {
                 Text(t("toolsHeading"), fontWeight = FontWeight.Bold)
+                Section(t("ratioHeading")) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Ratio.values().forEach { r ->
+                            val label = if (r == Ratio.Orig) t("ratioOrig") else ratioLabel(r)
+                            Chip(s.ratio == r, label) { upd(s.copy(ratio = r)) }
+                        }
+                    }
+                }
                 Section(t("shapeHeading")) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SHAPES.forEach { (sh, g, key) -> Chip(s.shape == sh, "$g ${t(key)}") { upd(s.copy(shape = sh)) } }
@@ -248,7 +257,7 @@ fun EditorScreen(lang: Lang, onLang: (Lang) -> Unit) {
                         }
                         Sl(t("brushLabel"), "${brushSize.roundToInt()}", brushSize, 2f..40f) { brushSize = it }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { doUndo() }, modifier = Modifier.weight(1f)) { Text(t("undoBtn")) }
+                            OutlinedButton(onClick = { undoStroke() }, modifier = Modifier.weight(1f)) { Text(t("undoBtn")) }
                             OutlinedButton(
                                 onClick = { clearDraw(); say("msgDrawCleared") },
                                 modifier = Modifier.weight(1f)
@@ -271,7 +280,7 @@ fun EditorScreen(lang: Lang, onLang: (Lang) -> Unit) {
                 Section(t("exportHeading")) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(512, 800, 1080).forEach { n ->
-                            Chip(exportSize == n, "$n×$n") { exportSize = n }
+                            Chip(exportSize == n, "$n") { exportSize = n }
                         }
                     }
                     Spacer(Modifier.height(6.dp))
@@ -294,7 +303,7 @@ fun EditorScreen(lang: Lang, onLang: (Lang) -> Unit) {
                 } else {
                     Text(t("removeAdsDone"), color = TEAL, fontSize = 12.sp)
                 }
-                
+
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
