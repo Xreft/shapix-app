@@ -1,14 +1,29 @@
 package com.xreft.shapix
+
 import android.graphics.*
 import kotlin.math.*
 
 const val W = 800
 
-fun shapePath(t: ShapeType, r: Float) = Path().apply {
+class CSize(val w: Float, val h: Float)
+
+fun canvasSize(s: EditorState, img: Bitmap): CSize {
+    val r = s.ratio.value ?: (img.width.toFloat() / img.height.toFloat())
+    return if (r >= 1f) CSize(W.toFloat(), W / r) else CSize(W * r, W.toFloat())
+}
+
+fun shapePath(t: ShapeType, cs: CSize, size: Float) = Path().apply {
+    val r = min(cs.w, cs.h) * .5f * size
+    val hw = cs.w * .5f * size
+    val hh = cs.h * .5f * size
     when (t) {
+        ShapeType.Rect -> addRect(-hw, -hh, hw, hh, Path.Direction.CW)
+        ShapeType.Rounded -> {
+            val cr = min(hw, hh) * .26f
+            addRoundRect(-hw, -hh, hw, hh, cr, cr, Path.Direction.CW)
+        }
         ShapeType.Circle -> addCircle(0f, 0f, r, Path.Direction.CW)
         ShapeType.Square -> addRect(-r, -r, r, r, Path.Direction.CW)
-        ShapeType.Rounded -> addRoundRect(-r, -r, r, r, r * .26f, r * .26f, Path.Direction.CW)
         else -> {
             val n = when (t) { ShapeType.Triangle -> 3; ShapeType.Hexagon -> 6; else -> 10 }
             for (i in 0 until n) {
@@ -22,12 +37,19 @@ fun shapePath(t: ShapeType, r: Float) = Path().apply {
     }
 }
 
-fun fit(img: Bitmap, s: EditorState) =
-    max(W / img.width.toFloat(), W / img.height.toFloat()) * s.zoom
+fun fit(img: Bitmap, s: EditorState): Float {
+    val cs = canvasSize(s, img)
+    return max(cs.w / img.width, cs.h / img.height) * s.zoom
+}
 
 fun clamp(s: EditorState, img: Bitmap): EditorState {
-    val f = fit(img, s); val r = W * .5f * s.size
-    val mx = max(0f, img.width * f / 2 - r); val my = max(0f, img.height * f / 2 - r)
+    val cs = canvasSize(s, img)
+    val f = fit(img, s)
+    val box = s.shape == ShapeType.Rect || s.shape == ShapeType.Rounded
+    val ex = if (box) cs.w * .5f * s.size else min(cs.w, cs.h) * .5f * s.size
+    val ey = if (box) cs.h * .5f * s.size else min(cs.w, cs.h) * .5f * s.size
+    val mx = max(0f, img.width * f / 2 - ex)
+    val my = max(0f, img.height * f / 2 - ey)
     return s.copy(x = s.x.coerceIn(-mx, mx), y = s.y.coerceIn(-my, my))
 }
 
@@ -38,30 +60,53 @@ fun Bitmap.fastBlur(r: Float): Bitmap {
     return Bitmap.createScaledBitmap(small, width, height, true)
 }
 
-/** src = الصورة بعد الضبابية، draw = طبقة الرسم 800x800 */
-fun render(c: Canvas, s: EditorState, src: Bitmap, draw: Bitmap?) {
+fun drawStrokes(c: Canvas, cs: CSize, strokes: List<Stroke>, live: Stroke?) {
+    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    }
+    fun one(st: Stroke) {
+        p.color = st.color
+        p.strokeWidth = st.size * W
+        val n = st.pts.size / 2
+        if (n == 0) return
+        if (n == 1) { c.drawPoint(st.pts[0] * cs.w, st.pts[1] * cs.h, p); return }
+        val path = Path()
+        path.moveTo(st.pts[0] * cs.w, st.pts[1] * cs.h)
+        for (i in 1 until n) path.lineTo(st.pts[2 * i] * cs.w, st.pts[2 * i + 1] * cs.h)
+        c.drawPath(path, p)
+    }
+    strokes.forEach { one(it) }
+    live?.let { one(it) }
+}
+
+fun render(c: Canvas, s: EditorState, src: Bitmap, live: Stroke? = null) {
+    val cs = canvasSize(s, src)
     val save = c.save()
-    if (!s.transparent) c.drawColor(s.bg)
-    c.translate(W / 2f, W / 2f)
-    c.clipPath(shapePath(s.shape, W * .5f * s.size))
+    if (!s.transparent) c.drawRect(0f, 0f, cs.w, cs.h, Paint().apply { color = s.bg })
+    c.translate(cs.w / 2f, cs.h / 2f)
+    c.clipPath(shapePath(s.shape, cs, s.size))
     c.translate(s.x, s.y)
     c.rotate(s.rotation)
     c.scale(if (s.flipX) -1f else 1f, if (s.flipY) -1f else 1f)
     val f = fit(src, s); val w = src.width * f; val h = src.height * f
-    val p = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-        colorFilter = ColorMatrixColorFilter(filterMatrix(s))
-    }
+    val p = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(filterMatrix(s)) }
     c.drawBitmap(src, null, RectF(-w / 2, -h / 2, w / 2, h / 2), p)
     c.restoreToCount(save)
-    draw?.let { c.drawBitmap(it, 0f, 0f, null) }
+    c.save()
+    c.clipRect(0f, 0f, cs.w, cs.h)
+    drawStrokes(c, cs, s.strokes, live)
+    c.restore()
 }
 
-fun export(s: EditorState, src: Bitmap, draw: Bitmap?, size: Int = W): Bitmap {
-    val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+fun export(s: EditorState, src: Bitmap, longSide: Int = W): Bitmap {
+    val cs = canvasSize(s, src)
+    val k = longSide / W.toFloat()
+    val out = Bitmap.createBitmap(
+        max(1, (cs.w * k).roundToInt()), max(1, (cs.h * k).roundToInt()), Bitmap.Config.ARGB_8888
+    )
     val c = Canvas(out)
-    val k = size / W.toFloat()
     c.scale(k, k)
-    render(c, s, src, draw)
+    render(c, s, src)
     return out
 }
 
