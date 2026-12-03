@@ -5,15 +5,18 @@ package com.xreft.shapix
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.*
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,19 +28,19 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-
-val BG = Color(0xFF0B1020)
-val PANEL = Color(0xFF151E31)
-val TEAL = Color(0xFF66DFC7)
-val MUTED = Color(0xFF9CAEC5)
-val TEXT = Color(0xFFF3F4F6)
 
 private val PALETTE = listOf(
     0xFFFF3B3B, 0xFFFFB020, 0xFFFFE14D, 0xFF4DD67A,
@@ -64,99 +67,160 @@ private fun ratioLabel(r: Ratio) = when (r) {
     Ratio.Orig -> ""
 }
 
-@Composable
-fun EditorScreen(lang: Lang, onLang: (Lang) -> Unit) {
-    val ctx = LocalContext.current
-    fun t(k: String) = tr(lang, k)
+private enum class Tool { Size, Shape, Adjust, Filters, Draw }
 
-    var s by remember { mutableStateOf(EditorState()) }
-    var original by remember { mutableStateOf<Bitmap?>(null) }
-    var fileName by remember { mutableStateOf("image") }
-    var statusKey by remember { mutableStateOf("") }
-    var drawMode by remember { mutableStateOf(false) }
+@Composable
+fun EditorScreen(lang: Lang, projectId: String, preset: String, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val loaded = remember(projectId) { ProjectStore.load(ctx, projectId) }
+    if (loaded == null) {
+        LaunchedEffect(projectId) { onClose() }
+    } else {
+        EditorContent(lang, projectId, preset, loaded, onClose)
+    }
+}
+
+@Composable
+private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded: Loaded, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val original = loaded.bmp
+    val fileName = loaded.name
+    fun t(k: String) = tr(lang, k)
+    fun toast(key: String) = Toast.makeText(ctx, tr(lang, key), Toast.LENGTH_SHORT).show()
+
+    var s by remember { mutableStateOf(loaded.state) }
+    var tool by remember { mutableStateOf(Tool.Size) }
+    var adj by remember { mutableStateOf("br") }
     var drawColor by remember { mutableStateOf(PALETTE[0].toInt()) }
     var brushSize by remember { mutableFloatStateOf(8f) }
     var live by remember { mutableStateOf<Stroke?>(null) }
-    var exportSize by remember { mutableIntStateOf(800) }
-    var exportFmt by remember { mutableStateOf(ExportFormat.Png) }
+    var showSheet by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
+    var exportSize by remember {
+        mutableIntStateOf(if (preset == "sticker" || preset == "profile") 512 else if (preset == "post") 1080 else 800)
+    }
+    var exportFmt by remember {
+        mutableStateOf(if (preset == "id" || preset == "post") ExportFormat.Jpeg else ExportFormat.Png)
+    }
+    var exportQuality by remember { mutableIntStateOf(92) }
     var saveCount by remember { mutableIntStateOf(0) }
-
+    val history = remember { History() }
+    val lastEdit = remember { longArrayOf(0L) }
     val previewRect = remember { Paint().apply { color = 0x22FFFFFF } }
-    val src = remember(original, s.blur) { original?.fastBlur(s.blur) }
+    val src = remember(s.blur) { original.fastBlur(s.blur) }
+    val drawMode = tool == Tool.Draw
 
-    fun say(key: String) {
-        statusKey = key
-        Toast.makeText(ctx, tr(lang, key), Toast.LENGTH_SHORT).show()
+    fun upd(n: EditorState) { s = clamp(n, original) }
+    fun edit(n: EditorState) {
+        val now = System.currentTimeMillis()
+        if (now - lastEdit[0] > 600L) history.record(s)
+        lastEdit[0] = now
+        upd(n)
     }
-    fun upd(n: EditorState) { s = original?.let { clamp(n, it) } ?: n }
-    fun undoStroke() { if (s.strokes.isNotEmpty()) s = s.copy(strokes = s.strokes.dropLast(1)) }
-    fun clearDraw() { s = s.copy(strokes = emptyList()) }
-    fun resetAll() {
-        s = EditorState(shape = s.shape, ratio = s.ratio, transparent = s.transparent, bg = s.bg)
-        say("msgReset")
+    fun doUndo() { history.undo(s)?.let { s = it; lastEdit[0] = 0L } }
+    fun doRedo() { history.redo(s)?.let { s = it; lastEdit[0] = 0L } }
+    fun clearDraw() {
+        if (s.strokes.isEmpty()) return
+        history.record(s)
+        lastEdit[0] = 0L
+        s = s.copy(strokes = emptyList())
     }
+    fun persist() { ProjectStore.save(ctx, projectId, s, original.fastBlur(s.blur)) }
+    fun closeEditor() { persist(); onClose() }
     fun doSave(share: Boolean) {
-        val b = src
-        if (b == null) { say("msgExportFail"); return }
         val st = if (exportFmt == ExportFormat.Jpeg && s.transparent)
             s.copy(transparent = false, bg = 0xFFFFFFFF.toInt()) else s
-        val uri = ImageIO.save(ctx, export(st, b, exportSize), fileName, exportFmt)
-        if (uri == null) { say("msgExportFail"); return }
+        val uri = ImageIO.save(ctx, export(st, src, exportSize), fileName, exportFmt, exportQuality)
+        showSheet = false
+        if (uri == null) { toast("msgExportFail"); return }
         if (share) {
             ImageIO.share(ctx, uri, exportFmt.mime)
         } else {
-            say("msgDownloaded")
+            toast("msgDownloaded")
             saveCount++
             if (saveCount % 2 == 0) Ads.showInterstitialIfReady()
         }
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) when (val r = ImageIO.load(ctx, uri)) {
-            is ImageIO.Load.Ok -> {
-                original = r.bmp; fileName = r.name
-                s = EditorState(shape = s.shape, ratio = s.ratio, transparent = s.transparent, bg = s.bg)
-                say("msgUploaded")
-            }
-            is ImageIO.Load.Err -> say(r.key)
+    DisposableEffect(projectId) {
+        val act = ctx.findActivity() as? ComponentActivity
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) persist() }
+        act?.lifecycle?.addObserver(obs)
+        onDispose { act?.lifecycle?.removeObserver(obs) }
+    }
+    BackHandler { closeEditor() }
+
+    val estimate by produceState<Long?>(null, s, exportSize, exportFmt, exportQuality, showSheet) {
+        value = null
+        if (!showSheet) return@produceState
+        val st = if (exportFmt == ExportFormat.Jpeg && s.transparent)
+            s.copy(transparent = false, bg = 0xFFFFFFFF.toInt()) else s
+        value = withContext(Dispatchers.Default) {
+            val bmp = export(st, src, exportSize)
+            val bos = ByteArrayOutputStream()
+            if (exportFmt == ExportFormat.Png) bmp.compress(Bitmap.CompressFormat.PNG, 100, bos)
+            else bmp.compress(Bitmap.CompressFormat.JPEG, exportQuality, bos)
+            bos.size().toLong()
         }
     }
 
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
-
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("✂️ ${t("appName")} | ${t("titleSub")}", fontSize = 18.sp,
-                fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            LangMenu(lang, onLang)
-        }
-        Spacer(Modifier.height(6.dp))
-        Box(
-            Modifier.align(Alignment.CenterHorizontally).size(280.dp)
-                .clip(RoundedCornerShape(16.dp)).background(Color(0xFF202A3D)),
-            contentAlignment = Alignment.Center
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            TextButton(onClick = { closeEditor() }) { Text("✕", fontSize = 20.sp, color = TEXT) }
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row {
+                    TextButton(onClick = { doUndo() }, enabled = history.canUndo) { Text("↩", fontSize = 22.sp) }
+                    TextButton(onClick = { doRedo() }, enabled = history.canRedo) { Text("↪", fontSize = 22.sp) }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (!Billing.adsRemoved) {
+                AdOffBadge { ctx.findActivity()?.let { a -> Billing.buy(a) { key -> toast(key) } } }
+                Spacer(Modifier.width(4.dp))
+            }
+            Box {
+                TextButton(onClick = { showMenu = true }) { Text("⋮", fontSize = 22.sp, color = TEXT) }
+                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(t("resetBtn")) },
+                        onClick = {
+                            showMenu = false
+                            edit(EditorState(shape = s.shape, ratio = s.ratio, transparent = s.transparent, bg = s.bg))
+                        }
+                    )
+                }
+            }
+            Button(onClick = { showSheet = true }) { Text(t("saveTitle")) }
+        }
+
+        Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF202A3D))) {
             Canvas(
-                Modifier.fillMaxSize().pointerInput(drawMode, original) {
-                    val img = original ?: return@pointerInput
+                Modifier.fillMaxSize().pointerInput(drawMode) {
                     val bw = size.width.toFloat()
                     val bh = size.height.toFloat()
                     if (!drawMode) {
                         detectTransformGestures { centroid, pan, zoom, _ ->
-                            val cs = canvasSize(s, img)
+                            val cs = canvasSize(s, original)
                             val kk = min(bw / cs.w, bh / cs.h)
                             val cx = (centroid.x - bw / 2f) / kk
                             val cy = (centroid.y - bh / 2f) / kk
-                            val nz = (s.zoom * zoom).coerceIn(0.5f, 3f)
+                            val lo = minZoom(s, original)
+                            val nz = min(max(s.zoom * zoom, lo), max(MAX_ZOOM, lo))
                             val r = nz / s.zoom
-                            upd(s.copy(
-                                zoom = nz,
-                                x = cx + (s.x - cx) * r + pan.x / kk,
-                                y = cy + (s.y - cy) * r + pan.y / kk
-                            ))
+                            edit(
+                                s.copy(
+                                    zoom = nz,
+                                    x = cx + (s.x - cx) * r + pan.x / kk,
+                                    y = cy + (s.y - cy) * r + pan.y / kk
+                                )
+                            )
                         }
                     } else {
                         fun norm(o: Offset): Offset {
-                            val cs = canvasSize(s, img)
+                            val cs = canvasSize(s, original)
                             val kk = min(bw / cs.w, bh / cs.h)
                             val ox = (bw - cs.w * kk) / 2f
                             val oy = (bh - cs.h * kk) / 2f
@@ -173,7 +237,11 @@ fun EditorScreen(lang: Lang, onLang: (Lang) -> Unit) {
                                 live = live?.let { it.copy(pts = it.pts + n.x + n.y) }
                             },
                             onDragEnd = {
-                                live?.let { st -> upd(s.copy(strokes = s.strokes + st)) }
+                                live?.let { st ->
+                                    history.record(s)
+                                    lastEdit[0] = 0L
+                                    upd(s.copy(strokes = s.strokes + st))
+                                }
                                 live = null
                             },
                             onDragCancel = { live = null }
@@ -181,206 +249,162 @@ fun EditorScreen(lang: Lang, onLang: (Lang) -> Unit) {
                     }
                 }
             ) {
-                val b = src
-                if (b != null) drawIntoCanvas { c ->
+                drawIntoCanvas { c ->
                     val nc = c.nativeCanvas
-                    val cs = canvasSize(s, b)
+                    val cs = canvasSize(s, src)
                     val kk = min(size.width / cs.w, size.height / cs.h)
                     nc.save()
                     nc.translate((size.width - cs.w * kk) / 2f, (size.height - cs.h * kk) / 2f)
                     nc.scale(kk, kk)
                     nc.drawRect(0f, 0f, cs.w, cs.h, previewRect)
-                    render(nc, s, b, live)
+                    render(nc, s, src, live)
                     nc.restore()
                 }
             }
-            if (original == null) Text(t("emptyText"), color = MUTED, modifier = Modifier.padding(20.dp))
         }
-        Text(t("previewHint"), color = MUTED, fontSize = 11.sp,
-            modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp))
-        Spacer(Modifier.height(6.dp))
-        Button(
-            onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-            modifier = Modifier.fillMaxWidth()
-        ) { Text("🖼️ ${t("dropTitle")}") }
-        if (statusKey.isNotEmpty()) Text(t(statusKey), color = TEAL, fontSize = 12.sp)
-        Spacer(Modifier.height(8.dp))
 
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            Modifier.fillMaxWidth().height(168.dp).background(PANEL)
+                .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Panel {
-                Text(t("toolsHeading"), fontWeight = FontWeight.Bold)
-                Section(t("ratioHeading")) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            when (tool) {
+                Tool.Size -> {
+                    HRow {
                         Ratio.values().forEach { r ->
                             val label = if (r == Ratio.Orig) t("ratioOrig") else ratioLabel(r)
-                            Chip(s.ratio == r, label) { upd(s.copy(ratio = r)) }
+                            Chip(s.ratio == r, label) { edit(s.copy(ratio = r)) }
                         }
                     }
+                    Text(t("previewHint"), color = MUTED, fontSize = 11.sp)
                 }
-                Section(t("shapeHeading")) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SHAPES.forEach { (sh, g, key) -> Chip(s.shape == sh, "$g ${t(key)}") { upd(s.copy(shape = sh)) } }
+                Tool.Shape -> {
+                    HRow {
+                        SHAPES.forEach { (sh, g, key) ->
+                            Chip(s.shape == sh, "$g ${t(key)}") { edit(s.copy(shape = sh)) }
+                        }
                     }
-                }
-                Sl(t("rotationLabel"), "${s.rotation.roundToInt()}°", s.rotation, -180f..180f) { upd(s.copy(rotation = it)) }
-                Sl(t("sizeLabel"), "${(s.size * 100).roundToInt()}%", s.size * 100, 20f..100f) { upd(s.copy(size = it / 100f)) }
-
-                Section(t("flipHeading")) {
+                    Sl(t("sizeLabel"), "${(s.size * 100).roundToInt()}%", s.size * 100, 20f..100f) {
+                        edit(s.copy(size = it / 100f))
+                    }
+                    Sl(t("rotationLabel"), "${s.rotation.roundToInt()}°", s.rotation, -180f..180f) {
+                        edit(s.copy(rotation = it))
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { upd(s.copy(flipX = !s.flipX)) }, modifier = Modifier.weight(1f)) { Text("⇋ ${t("flipH")}") }
-                        OutlinedButton(onClick = { upd(s.copy(flipY = !s.flipY)) }, modifier = Modifier.weight(1f)) { Text("⇵ ${t("flipV")}") }
-                    }
-                }
-                Section(t("filtersHeading")) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FILTERS.forEach { (f, key) -> Chip(s.filter == f, t(key)) { upd(s.copy(filter = f)) } }
-                    }
-                }
-                Sl(t("brightnessLabel"), "${s.brightness.roundToInt()}%", s.brightness, 40f..180f) { upd(s.copy(brightness = it)) }
-                Sl(t("contrastLabel"), "${s.contrast.roundToInt()}%", s.contrast, 40f..180f) { upd(s.copy(contrast = it)) }
-                Sl(t("saturateLabel"), "${s.saturate.roundToInt()}%", s.saturate, 0f..220f) { upd(s.copy(saturate = it)) }
-                Sl(t("blurLabel"), "${s.blur}px", s.blur, 0f..10f) { upd(s.copy(blur = (it * 2).roundToInt() / 2f)) }
-
-                Section(t("modeHeading")) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Chip(!drawMode, t("modeMove")) { drawMode = false }
-                        Chip(drawMode, t("modeDraw")) { drawMode = true }
-                    }
-                    if (drawMode) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(t("colorLabel"), color = MUTED, fontSize = 13.sp)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PALETTE.forEach { c -> Swatch(c, drawColor == c.toInt()) { drawColor = c.toInt() } }
+                        OutlinedButton(onClick = { edit(s.copy(flipX = !s.flipX)) }, modifier = Modifier.weight(1f)) {
+                            Text("⇋ ${t("flipH")}")
                         }
-                        Sl(t("brushLabel"), "${brushSize.roundToInt()}", brushSize, 2f..40f) { brushSize = it }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { undoStroke() }, modifier = Modifier.weight(1f)) { Text(t("undoBtn")) }
-                            OutlinedButton(
-                                onClick = { clearDraw(); say("msgDrawCleared") },
-                                modifier = Modifier.weight(1f)
-                            ) { Text(t("clearBtn")) }
+                        OutlinedButton(onClick = { edit(s.copy(flipY = !s.flipY)) }, modifier = Modifier.weight(1f)) {
+                            Text("⇵ ${t("flipV")}")
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = s.transparent, onCheckedChange = { edit(s.copy(transparent = it)) })
+                        Text(t("transparentLabel"), fontSize = 14.sp)
+                    }
+                    if (!s.transparent) {
+                        Text(t("bgColorLabel"), color = MUTED, fontSize = 13.sp)
+                        HRow {
+                            PALETTE.forEach { c -> Swatch(c, s.bg == c.toInt()) { edit(s.copy(bg = c.toInt())) } }
                         }
                     }
                 }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = s.transparent, onCheckedChange = { s = s.copy(transparent = it) })
-                    Text(t("transparentLabel"), fontSize = 14.sp)
-                }
-                if (!s.transparent) {
-                    Text(t("bgColorLabel"), color = MUTED, fontSize = 13.sp)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PALETTE.forEach { c -> Swatch(c, s.bg == c.toInt()) { s = s.copy(bg = c.toInt()) } }
+                Tool.Adjust -> {
+                    HRow {
+                        Chip(adj == "br", t("brightnessLabel")) { adj = "br" }
+                        Chip(adj == "ct", t("contrastLabel")) { adj = "ct" }
+                        Chip(adj == "sa", t("saturateLabel")) { adj = "sa" }
+                        Chip(adj == "bl", t("blurLabel")) { adj = "bl" }
                     }
-                }
-
-                Section(t("exportHeading")) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(512, 800, 1080).forEach { n ->
-                            Chip(exportSize == n, "$n") { exportSize = n }
+                    when (adj) {
+                        "ct" -> Sl(t("contrastLabel"), "${s.contrast.roundToInt()}%", s.contrast, 40f..180f) {
+                            edit(s.copy(contrast = it))
+                        }
+                        "sa" -> Sl(t("saturateLabel"), "${s.saturate.roundToInt()}%", s.saturate, 0f..220f) {
+                            edit(s.copy(saturate = it))
+                        }
+                        "bl" -> Sl(t("blurLabel"), "${s.blur}px", s.blur, 0f..10f) {
+                            edit(s.copy(blur = (it * 2).roundToInt() / 2f))
+                        }
+                        else -> Sl(t("brightnessLabel"), "${s.brightness.roundToInt()}%", s.brightness, 40f..180f) {
+                            edit(s.copy(brightness = it))
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Chip(exportFmt == ExportFormat.Png, "PNG") { exportFmt = ExportFormat.Png }
-                        Chip(exportFmt == ExportFormat.Jpeg, "JPG") { exportFmt = ExportFormat.Jpeg }
-                    }
-                    Text(t("exportHint"), color = MUTED, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
-                    if (exportFmt == ExportFormat.Jpeg && s.transparent) {
-                        Text(t("jpgNote"), color = MUTED, fontSize = 11.sp)
+                }
+                Tool.Filters -> {
+                    HRow {
+                        FILTERS.forEach { (f, key) -> Chip(s.filter == f, t(key)) { edit(s.copy(filter = f)) } }
                     }
                 }
-
-                Spacer(Modifier.height(10.dp))
-                if (!Billing.adsRemoved) {
-                    OutlinedButton(
-                        onClick = { ctx.findActivity()?.let { a -> Billing.buy(a) { key -> say(key) } } },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(t("removeAdsBtn")) }
-                } else {
-                    Text(t("removeAdsDone"), color = TEAL, fontSize = 12.sp)
+                Tool.Draw -> {
+                    HRow {
+                        PALETTE.forEach { c -> Swatch(c, drawColor == c.toInt()) { drawColor = c.toInt() } }
+                    }
+                    Sl(t("brushLabel"), "${brushSize.roundToInt()}", brushSize, 2f..40f) { brushSize = it }
+                    OutlinedButton(onClick = { clearDraw() }) { Text(t("clearBtn")) }
                 }
-
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { doSave(false) },
-                        enabled = original != null, modifier = Modifier.weight(1f)
-                    ) { Text(t("downloadBtn")) }
-                    OutlinedButton(
-                        onClick = { doSave(true) },
-                        enabled = original != null, modifier = Modifier.weight(1f)
-                    ) { Text(t("shareBtn")) }
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { resetAll() },
-                    enabled = original != null, modifier = Modifier.fillMaxWidth()
-                ) { Text(t("resetBtn")) }
-            }
-
-            Text(t("bottomText"), color = MUTED, fontSize = 12.sp, lineHeight = 20.sp)
-            Text(t("footerText"), color = MUTED, fontSize = 11.sp, modifier = Modifier.fillMaxWidth())
-        }
-
-        if (!Billing.adsRemoved) BannerAd(Ads.BANNER_ID)
-    }
-}
-
-@Composable
-private fun Panel(content: @Composable ColumnScope.() -> Unit) =
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(PANEL).padding(16.dp), content = content)
-
-@Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
-        Text(title, color = MUTED, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        content()
-    }
-}
-
-@Composable
-private fun Chip(selected: Boolean, label: String, onClick: () -> Unit) = FilterChip(
-    selected = selected, onClick = onClick, label = { Text(label, fontSize = 12.sp) },
-    colors = FilterChipDefaults.filterChipColors(
-        selectedContainerColor = Color(0xFF17534E), selectedLabelColor = Color(0xFFBFFFEE)
-    )
-)
-
-@Composable
-private fun Swatch(color: Long, selected: Boolean, onClick: () -> Unit) = Box(
-    Modifier.size(30.dp).clip(CircleShape).background(Color(color))
-        .border(if (selected) 3.dp else 1.dp, if (selected) Color.White else Color(0xFF30415B), CircleShape)
-        .clickable(onClick = onClick)
-)
-
-@Composable
-private fun Sl(label: String, text: String, v: Float, r: ClosedFloatingPointRange<Float>, on: (Float) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, fontSize = 14.sp)
-            Text(text, color = TEAL, fontSize = 14.sp, style = TextStyle(textDirection = TextDirection.Ltr))
-        }
-        Slider(
-            value = v, onValueChange = on, valueRange = r,
-            colors = SliderDefaults.colors(thumbColor = TEAL, activeTrackColor = TEAL)
-        )
-    }
-}
-
-@Composable
-private fun LangMenu(lang: Lang, onLang: (Lang) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton(onClick = { open = true }) { Text("🌐 ${lang.label}") }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            Lang.values().forEach { l ->
-                DropdownMenuItem(text = { Text(l.label) }, onClick = { onLang(l); open = false })
             }
         }
+
+        Row(
+            Modifier.fillMaxWidth().background(BG).horizontalScroll(rememberScrollState())
+                .padding(horizontal = 4.dp, vertical = 6.dp)
+        ) {
+            ToolItem("📐", t("toolSize"), tool == Tool.Size) { tool = Tool.Size }
+            ToolItem("🔷", t("toolShape"), tool == Tool.Shape) { tool = Tool.Shape }
+            ToolItem("🎚️", t("toolAdjust"), tool == Tool.Adjust) { tool = Tool.Adjust }
+            ToolItem("🎨", t("toolFilters"), tool == Tool.Filters) { tool = Tool.Filters }
+            ToolItem("✏️", t("toolDraw"), tool == Tool.Draw) { tool = Tool.Draw }
+        }
+    }
+
+    if (showSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp).padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(t("exportTitle"), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(t("formatLabel"), color = MUTED, fontSize = 13.sp)
+                HRow {
+                    Chip(exportFmt == ExportFormat.Png, "PNG") { exportFmt = ExportFormat.Png }
+                    Chip(exportFmt == ExportFormat.Jpeg, "JPG") { exportFmt = ExportFormat.Jpeg }
+                }
+                Text(t("exportSizeLabel"), color = MUTED, fontSize = 13.sp)
+                HRow {
+                    listOf(512, 800, 1080).forEach { n -> Chip(exportSize == n, "$n") { exportSize = n } }
+                }
+                if (exportFmt == ExportFormat.Jpeg) {
+                    Sl(t("qualityLabel"), "$exportQuality", exportQuality.toFloat(), 60f..100f) {
+                        exportQuality = it.roundToInt()
+                    }
+                    if (s.transparent) Text(t("jpgNote"), color = MUTED, fontSize = 11.sp)
+                }
+                Text("${t("estimatedSize")}: ${estimate?.let { formatSize(it) } ?: "…"}", fontSize = 13.sp)
+                Button(onClick = { doSave(false) }, modifier = Modifier.fillMaxWidth()) { Text(t("downloadBtn")) }
+                OutlinedButton(onClick = { doSave(true) }, modifier = Modifier.fillMaxWidth()) { Text(t("shareBtn")) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HRow(content: @Composable RowScope.() -> Unit) =
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
+
+@Composable
+private fun ToolItem(glyph: String, label: String, on: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier.width(72.dp).clip(RoundedCornerShape(12.dp))
+            .background(if (on) Color(0xFF17534E) else Color.Transparent)
+            .clickable(onClick = onClick).padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(glyph, fontSize = 20.sp)
+        Text(label, fontSize = 11.sp, color = if (on) TEAL else MUTED)
     }
 }
