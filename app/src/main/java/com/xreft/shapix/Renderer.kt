@@ -4,6 +4,7 @@ import android.graphics.*
 import kotlin.math.*
 
 const val W = 800
+const val MAX_ZOOM = 5f
 
 class CSize(val w: Float, val h: Float)
 
@@ -37,20 +38,45 @@ fun shapePath(t: ShapeType, cs: CSize, size: Float) = Path().apply {
     }
 }
 
-fun fit(img: Bitmap, s: EditorState): Float {
+fun baseFit(img: Bitmap, s: EditorState): Float {
     val cs = canvasSize(s, img)
-    return max(cs.w / img.width, cs.h / img.height) * s.zoom
+    return max(cs.w / img.width, cs.h / img.height)
+}
+
+fun fit(img: Bitmap, s: EditorState): Float = baseFit(img, s) * s.zoom
+
+private fun imageFrameExtents(s: EditorState, cs: CSize): Pair<Float, Float> {
+    val r = min(cs.w, cs.h) * .5f * s.size
+    if (s.shape != ShapeType.Rect && s.shape != ShapeType.Rounded) return Pair(r, r)
+    val ex = cs.w * .5f * s.size
+    val ey = cs.h * .5f * s.size
+    val th = Math.toRadians(s.rotation.toDouble())
+    val c = abs(cos(th)).toFloat()
+    val sn = abs(sin(th)).toFloat()
+    return Pair(ex * c + ey * sn, ex * sn + ey * c)
+}
+
+fun minZoom(s: EditorState, img: Bitmap): Float {
+    val cs = canvasSize(s, img)
+    val (a, b) = imageFrameExtents(s, cs)
+    return max(a / (img.width / 2f), b / (img.height / 2f)) / baseFit(img, s)
 }
 
 fun clamp(s: EditorState, img: Bitmap): EditorState {
     val cs = canvasSize(s, img)
-    val f = fit(img, s)
-    val box = s.shape == ShapeType.Rect || s.shape == ShapeType.Rounded
-    val ex = if (box) cs.w * .5f * s.size else min(cs.w, cs.h) * .5f * s.size
-    val ey = if (box) cs.h * .5f * s.size else min(cs.w, cs.h) * .5f * s.size
-    val mx = max(0f, img.width * f / 2 - ex)
-    val my = max(0f, img.height * f / 2 - ey)
-    return s.copy(x = s.x.coerceIn(-mx, mx), y = s.y.coerceIn(-my, my))
+    val mz = minZoom(s, img)
+    val z = s.zoom.coerceIn(mz, max(MAX_ZOOM, mz))
+    val s2 = s.copy(zoom = z)
+    val f = fit(img, s2)
+    val (a, b) = imageFrameExtents(s2, cs)
+    val ux = max(0f, img.width * f / 2f - a)
+    val vy = max(0f, img.height * f / 2f - b)
+    val th = Math.toRadians(s2.rotation.toDouble())
+    val c = cos(th).toFloat()
+    val sn = sin(th).toFloat()
+    val u = (s2.x * c + s2.y * sn).coerceIn(-ux, ux)
+    val v = (-s2.x * sn + s2.y * c).coerceIn(-vy, vy)
+    return s2.copy(x = u * c - v * sn, y = u * sn + v * c)
 }
 
 fun Bitmap.fastBlur(r: Float): Bitmap {
