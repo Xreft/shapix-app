@@ -74,7 +74,7 @@ object ImageIO {
         }
     }
 
-    fun save(ctx: Context, bmp: Bitmap, name: String, fmt: ExportFormat): Uri? {
+    fun save(ctx: Context, bmp: Bitmap, name: String, fmt: ExportFormat, quality: Int = 92): Uri? {
         return try {
             val cr = ctx.contentResolver
             val v = ContentValues().apply {
