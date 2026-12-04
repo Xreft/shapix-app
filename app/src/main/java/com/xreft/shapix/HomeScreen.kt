@@ -72,7 +72,7 @@ fun HomeScreen(lang: Lang, onSettings: () -> Unit, onOpen: (String, String) -> U
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("✂️ ${t("appName")}", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            if (!Billing.adsRemoved) {
+            if (!Billing.adsRemoved && !Store.isBazaar(ctx)) {
                 AdOffBadge { ctx.findActivity()?.let { a -> Billing.buy(a) { key -> toast(key) } } }
                 Spacer(Modifier.width(8.dp))
             }
