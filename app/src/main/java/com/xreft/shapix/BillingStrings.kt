@@ -12,7 +12,7 @@ val BILLING_STRINGS: Map<Lang, Map<String, String>> = mapOf(
         "toolFilters" to "فلاتر", "toolDraw" to "رسم", "saveTitle" to "حفظ",
         "exportTitle" to "خيارات التصدير", "formatLabel" to "الصيغة",
         "exportSizeLabel" to "القياس (أطول ضلع)", "qualityLabel" to "الجودة",
-        "estimatedSize" to "الحجم التقريبي",
+        "estimatedSize" to "الحجم التقريبي", "customColor" to "لون مخصص",
         "homeEdit" to "تعديل صورة", "quickStart" to "بدايات سريعة",
         "presetId" to "صورة هوية", "presetIdSub" to "3:4",
         "presetSticker" to "ملصق", "presetStickerSub" to "512×512 شفاف",
@@ -27,7 +27,9 @@ val BILLING_STRINGS: Map<Lang, Map<String, String>> = mapOf(
         "restoreBtn" to "استعادة الشراء", "buyBtn" to "شراء", "adsRemovedLabel" to "الإعلانات مزالة",
         "removeAdsRow" to "إزالة الإعلانات", "removeAdsSub" to "شراء لمرة واحدة",
         "aboutHeading" to "عن التطبيق", "versionLabel" to "الإصدار",
-        "rateLabel" to "قيّم التطبيق في مايكت", "contactLabel" to "تواصل معنا",
+        "rateLabel" to "قيّم التطبيق", "contactLabel" to "تواصل معنا",
+        "shareAppLabel" to "📣 مشاركة التطبيق",
+        "shareAppMsg" to "مرحباً! أستخدم تطبيق Shapix لتعديل الصور: قص بأشكال ونسب مختلفة، فلاتر، رسم على الصورة، وتصدير بعدة صيغ. مجاني وخفيف. حمّله من هنا:\n{link}",
         "msgRestoreChecked" to "جارٍ التحقق من مشترياتك..."
     ),
     Lang.Fa to mapOf(
@@ -41,7 +43,7 @@ val BILLING_STRINGS: Map<Lang, Map<String, String>> = mapOf(
         "toolFilters" to "فیلتر", "toolDraw" to "نقاشی", "saveTitle" to "ذخیره",
         "exportTitle" to "گزینه‌های خروجی", "formatLabel" to "فرمت",
         "exportSizeLabel" to "اندازه (ضلع بلندتر)", "qualityLabel" to "کیفیت",
-        "estimatedSize" to "حجم تقریبی",
+        "estimatedSize" to "حجم تقریبی", "customColor" to "رنگ دلخواه",
         "homeEdit" to "ویرایش عکس", "quickStart" to "شروع سریع",
         "presetId" to "عکس پرسنلی", "presetIdSub" to "۳:۴",
         "presetSticker" to "استیکر", "presetStickerSub" to "۵۱۲×۵۱۲ شفاف",
@@ -56,7 +58,9 @@ val BILLING_STRINGS: Map<Lang, Map<String, String>> = mapOf(
         "restoreBtn" to "بازیابی خرید", "buyBtn" to "خرید", "adsRemovedLabel" to "تبلیغات حذف شده",
         "removeAdsRow" to "حذف تبلیغات", "removeAdsSub" to "خرید یک‌باره",
         "aboutHeading" to "درباره برنامه", "versionLabel" to "نسخه",
-        "rateLabel" to "امتیاز دادن در مایکت", "contactLabel" to "تماس با ما",
+        "rateLabel" to "امتیاز به برنامه", "contactLabel" to "تماس با ما",
+        "shareAppLabel" to "📣 اشتراک‌گذاری برنامه",
+        "shareAppMsg" to "سلام! من برای ویرایش عکس از برنامه شپیکس (Shapix) استفاده می‌کنم: برش با شکل‌ها و نسبت‌های مختلف، فیلتر، نقاشی روی عکس و خروجی با چند فرمت. رایگان و سبک است. از اینجا دانلود کن:\n{link}",
         "msgRestoreChecked" to "در حال بررسی خریدهای شما..."
     ),
     Lang.En to mapOf(
@@ -70,7 +74,7 @@ val BILLING_STRINGS: Map<Lang, Map<String, String>> = mapOf(
         "toolFilters" to "Filters", "toolDraw" to "Draw", "saveTitle" to "Save",
         "exportTitle" to "Export options", "formatLabel" to "Format",
         "exportSizeLabel" to "Size (longest side)", "qualityLabel" to "Quality",
-        "estimatedSize" to "Estimated size",
+        "estimatedSize" to "Estimated size", "customColor" to "Custom color",
         "homeEdit" to "Edit photo", "quickStart" to "Quick start",
         "presetId" to "ID photo", "presetIdSub" to "3:4",
         "presetSticker" to "Sticker", "presetStickerSub" to "512×512 transparent",
@@ -85,7 +89,9 @@ val BILLING_STRINGS: Map<Lang, Map<String, String>> = mapOf(
         "restoreBtn" to "Restore purchase", "buyBtn" to "Buy", "adsRemovedLabel" to "Ads removed",
         "removeAdsRow" to "Remove ads", "removeAdsSub" to "One-time purchase",
         "aboutHeading" to "About", "versionLabel" to "Version",
-        "rateLabel" to "Rate on Myket", "contactLabel" to "Contact us",
+        "rateLabel" to "Rate the app", "contactLabel" to "Contact us",
+        "shareAppLabel" to "📣 Share the app",
+        "shareAppMsg" to "Hi! I use Shapix to edit photos: crop with different shapes and ratios, filters, drawing, and export in several formats. It's free and lightweight. Download it here:\n{link}",
         "msgRestoreChecked" to "Checking your purchases..."
     )
 )
