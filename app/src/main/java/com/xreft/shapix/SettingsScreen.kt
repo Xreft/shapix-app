@@ -26,6 +26,7 @@ fun SettingsScreen(lang: Lang, onLang: (Lang) -> Unit, onBack: () -> Unit) {
     fun t(k: String) = tr(lang, k)
     fun toast(key: String) = Toast.makeText(ctx, tr(lang, key), Toast.LENGTH_SHORT).show()
     BackHandler(onBack = onBack)
+    val showBuy = !Store.isBazaar(ctx)
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -39,25 +40,27 @@ fun SettingsScreen(lang: Lang, onLang: (Lang) -> Unit, onBack: () -> Unit) {
             }
         }
 
-        Section(t("adsHeading")) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(t("removeAdsRow"), fontSize = 14.sp)
-                    Text(t("removeAdsSub"), color = MUTED, fontSize = 11.sp)
+        if (showBuy) {
+            Section(t("adsHeading")) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(t("removeAdsRow"), fontSize = 14.sp)
+                        Text(t("removeAdsSub"), color = MUTED, fontSize = 11.sp)
+                    }
+                    if (Billing.adsRemoved) {
+                        Text(t("adsRemovedLabel"), color = TEAL, fontSize = 13.sp)
+                    } else {
+                        Button(onClick = {
+                            ctx.findActivity()?.let { a -> Billing.buy(a) { key -> toast(key) } }
+                        }) { Text(t("buyBtn")) }
+                    }
                 }
-                if (Billing.adsRemoved) {
-                    Text(t("adsRemovedLabel"), color = TEAL, fontSize = 13.sp)
-                } else {
-                    Button(onClick = {
-                        ctx.findActivity()?.let { a -> Billing.buy(a) { key -> toast(key) } }
-                    }) { Text(t("buyBtn")) }
-                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { ctx.findActivity()?.let { a -> Billing.restorePurchases(a) { key -> toast(key) } } },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(t("restoreBtn")) }
             }
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = { ctx.findActivity()?.let { a -> Billing.restorePurchases(a) { key -> toast(key) } } },
-                modifier = Modifier.fillMaxWidth()
-            ) { Text(t("restoreBtn")) }
         }
 
         Section(t("aboutHeading")) {
@@ -66,15 +69,17 @@ fun SettingsScreen(lang: Lang, onLang: (Lang) -> Unit, onBack: () -> Unit) {
                 Text(BuildConfig.VERSION_NAME, color = MUTED, fontSize = 14.sp)
             }
             Spacer(Modifier.height(8.dp))
-            OutlinedButton(
+            Button(
                 onClick = {
-                    try {
-                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://myket.ir/app/com.xreft.shapix")))
-                    } catch (e: Exception) {
-                    }
+                    val msg = tr(lang, "shareAppMsg").replace("{link}", Store.linksText(ctx))
+                    Store.shareApp(ctx, msg)
                 },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text(t("rateLabel")) }
+            ) { Text(t("shareAppLabel")) }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { Store.rate(ctx) }, modifier = Modifier.fillMaxWidth()) {
+                Text(t("rateLabel"))
+            }
             if (CONTACT_EMAIL.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
