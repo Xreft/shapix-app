@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -96,8 +97,11 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
     var drawColor by remember { mutableStateOf(PALETTE[0].toInt()) }
     var brushSize by remember { mutableFloatStateOf(8f) }
     var live by remember { mutableStateOf<Stroke?>(null) }
-    var customDraw by remember { mutableStateOf(false) }
-    var customBg by remember { mutableStateOf(false) }
+    var pickerTarget by remember { mutableStateOf<String?>(null) }
+    var pickerStart by remember { mutableIntStateOf(0) }
+    var pickerColor by remember { mutableIntStateOf(0) }
+    var eyedropper by remember { mutableStateOf(false) }
+    var sample by remember { mutableStateOf<Bitmap?>(null) }
     var showSheet by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var estimate by remember { mutableStateOf<Long?>(null) }
@@ -158,6 +162,7 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
     }
     BackHandler { closeEditor() }
     BackHandler(enabled = showSheet) { showSheet = false }
+    BackHandler(enabled = eyedropper) { eyedropper = false }
 
     LaunchedEffect(s, exportSize, exportFmt, exportQuality, showSheet) {
         if (!showSheet) return@LaunchedEffect
@@ -208,10 +213,29 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
 
             Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF202A3D))) {
                 Canvas(
-                    Modifier.fillMaxSize().pointerInput(drawMode) {
+                    Modifier.fillMaxSize().pointerInput(drawMode, eyedropper) {
                         val bw = size.width.toFloat()
                         val bh = size.height.toFloat()
-                        if (!drawMode) {
+                        if (eyedropper) {
+                            detectTapGestures { o ->
+                                val bmp = sample
+                                if (bmp != null) {
+                                    val cs = canvasSize(s, original)
+                                    val kk = min(bw / cs.w, bh / cs.h)
+                                    val ox = (bw - cs.w * kk) / 2f
+                                    val oy = (bh - cs.h * kk) / 2f
+                                    val px = ((o.x - ox) / (cs.w * kk) * bmp.width).toInt()
+                                    val py = ((o.y - oy) / (cs.h * kk) * bmp.height).toInt()
+                                    if (px in 0 until bmp.width && py in 0 until bmp.height) {
+                                        val c = bmp.getPixel(px, py)
+                                        if ((c ushr 24) > 0) {
+                                            pickerColor = c or 0xFF000000.toInt()
+                                            eyedropper = false
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (!drawMode) {
                             detectTransformGestures { centroid, pan, zoom, _ ->
                                 val cs = canvasSize(s, original)
                                 val kk = min(bw / cs.w, bh / cs.h)
@@ -271,6 +295,17 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
                         nc.restore()
                     }
                 }
+                if (eyedropper) {
+                    Row(
+                        Modifier.align(Alignment.TopCenter).padding(8.dp)
+                            .clip(RoundedCornerShape(12.dp)).background(Color(0xCC000000))
+                            .padding(start = 12.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(pickerText(lang, "eyedropperHint"), fontSize = 13.sp, color = Color.White)
+                        TextButton(onClick = { eyedropper = false }) { Text(t("cancel")) }
+                    }
+                }
             }
 
             Column(
@@ -315,10 +350,16 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
                         if (!s.transparent) {
                             Text(t("bgColorLabel"), color = MUTED, fontSize = 13.sp)
                             HRow {
+                                if (PALETTE.none { it.toInt() == s.bg }) {
+                                    Swatch(s.bg.toLong() and 0xFFFFFFFFL, true) { }
+                                }
                                 PALETTE.forEach { c -> Swatch(c, s.bg == c.toInt()) { edit(s.copy(bg = c.toInt())) } }
-                                Chip(customBg, "🎨 ${t("customColor")}") { customBg = !customBg }
+                                Chip(false, "🎨 ${t("customColor")}") {
+                                    pickerStart = s.bg
+                                    pickerColor = s.bg
+                                    pickerTarget = "bg"
+                                }
                             }
-                            if (customBg) ColorPicker(lang, s.bg) { edit(s.copy(bg = it)) }
                         }
                     }
                     Tool.Adjust -> {
@@ -350,10 +391,16 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
                     }
                     Tool.Draw -> {
                         HRow {
+                            if (PALETTE.none { it.toInt() == drawColor }) {
+                                Swatch(drawColor.toLong() and 0xFFFFFFFFL, true) { }
+                            }
                             PALETTE.forEach { c -> Swatch(c, drawColor == c.toInt()) { drawColor = c.toInt() } }
-                            Chip(customDraw, "🎨 ${t("customColor")}") { customDraw = !customDraw }
+                            Chip(false, "🎨 ${t("customColor")}") {
+                                pickerStart = drawColor
+                                pickerColor = drawColor
+                                pickerTarget = "draw"
+                            }
                         }
-                        if (customDraw) ColorPicker(lang, drawColor) { drawColor = it }
                         Sl(t("brushLabel"), "${brushSize.roundToInt()}", brushSize, 2f..40f) { brushSize = it }
                         OutlinedButton(onClick = { clearDraw() }) { Text(t("clearBtn")) }
                     }
@@ -408,6 +455,24 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
                     OutlinedButton(onClick = { doSave(true) }, modifier = Modifier.fillMaxWidth()) { Text(t("shareBtn")) }
                 }
             }
+        }
+
+        if (pickerTarget != null && !eyedropper) {
+            ColorPickerDialog(
+                lang = lang,
+                initial = pickerStart,
+                color = pickerColor,
+                onColor = { pickerColor = it },
+                onApply = {
+                    if (pickerTarget == "draw") drawColor = pickerColor else edit(s.copy(bg = pickerColor))
+                    pickerTarget = null
+                },
+                onCancel = { pickerTarget = null },
+                onEyedropper = {
+                    sample = export(s, src, W)
+                    eyedropper = true
+                }
+            )
         }
     }
 }
