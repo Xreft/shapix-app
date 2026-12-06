@@ -10,9 +10,12 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -25,7 +28,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
@@ -41,6 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -68,9 +74,12 @@ private fun ratioLabel(r: Ratio) = when (r) {
     Ratio.R43 -> "4:3"
     Ratio.R169 -> "16:9"
     Ratio.Orig -> ""
+    Ratio.Free -> ""
 }
 
 private enum class Tool { Size, Shape, Adjust, Filters, Draw }
+
+private class CropRect(val l: Float, val t: Float, val r: Float, val b: Float)
 
 @Composable
 fun EditorScreen(lang: Lang, projectId: String, preset: String, onClose: () -> Unit) {
@@ -97,6 +106,8 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
     var drawColor by remember { mutableStateOf(PALETTE[0].toInt()) }
     var brushSize by remember { mutableFloatStateOf(8f) }
     var live by remember { mutableStateOf<Stroke?>(null) }
+    var cropMode by remember { mutableStateOf(false) }
+    var crop by remember { mutableStateOf(CropRect(0f, 0f, 1f, 1f)) }
     var pickerTarget by remember { mutableStateOf<String?>(null) }
     var pickerStart by remember { mutableIntStateOf(0) }
     var pickerColor by remember { mutableIntStateOf(0) }
@@ -137,6 +148,37 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
         lastEdit[0] = 0L
         s = s.copy(strokes = emptyList())
     }
+    fun selectTool(nt: Tool) { cropMode = false; tool = nt }
+    fun startCrop() {
+        crop = CropRect(0f, 0f, 1f, 1f)
+        tool = Tool.Size
+        cropMode = true
+    }
+    fun applyCrop() {
+        val r = crop
+        val cs = canvasSize(s, original)
+        val rw = (r.r - r.l) * cs.w
+        val rh = (r.b - r.t) * cs.h
+        val rcx = ((r.l + r.r) / 2f - 0.5f) * cs.w
+        val rcy = ((r.t + r.b) / 2f - 0.5f) * cs.h
+        val tmp = s.copy(ratio = Ratio.Free, freeRatio = rw / rh)
+        val cs2 = canvasSize(tmp, original)
+        val k = cs2.w / rw
+        val newZoom = fit(original, s) * k / baseFit(original, tmp)
+        val wRel = r.r - r.l
+        val hRel = r.b - r.t
+        val mapped = s.strokes.map { st ->
+            Stroke(
+                st.color,
+                st.size * k,
+                st.pts.mapIndexed { i, v -> if (i % 2 == 0) (v - r.l) / wRel else (v - r.t) / hRel }
+            )
+        }
+        history.record(s)
+        lastEdit[0] = 0L
+        upd(tmp.copy(zoom = newZoom, x = (s.x - rcx) * k, y = (s.y - rcy) * k, strokes = mapped))
+        cropMode = false
+    }
     fun persist() { ProjectStore.save(ctx, projectId, s, original.fastBlur(s.blur)) }
     fun closeEditor() { persist(); onClose() }
     fun doSave(share: Boolean) {
@@ -163,6 +205,7 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
     BackHandler { closeEditor() }
     BackHandler(enabled = showSheet) { showSheet = false }
     BackHandler(enabled = eyedropper) { eyedropper = false }
+    BackHandler(enabled = cropMode) { cropMode = false }
 
     LaunchedEffect(s, exportSize, exportFmt, exportQuality, showSheet) {
         if (!showSheet) return@LaunchedEffect
@@ -203,7 +246,7 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
                             text = { Text(t("resetBtn")) },
                             onClick = {
                                 showMenu = false
-                                edit(EditorState(shape = s.shape, ratio = s.ratio, transparent = s.transparent, bg = s.bg))
+                                edit(EditorState(shape = s.shape, ratio = s.ratio, freeRatio = s.freeRatio, transparent = s.transparent, bg = s.bg))
                             }
                         )
                     }
@@ -213,10 +256,62 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
 
             Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF202A3D))) {
                 Canvas(
-                    Modifier.fillMaxSize().pointerInput(drawMode, eyedropper) {
+                    Modifier.fillMaxSize().pointerInput(drawMode, eyedropper, cropMode) {
                         val bw = size.width.toFloat()
                         val bh = size.height.toFloat()
-                        if (eyedropper) {
+                        if (cropMode) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown()
+                                val cs = canvasSize(s, original)
+                                val kk = min(bw / cs.w, bh / cs.h)
+                                val ox = (bw - cs.w * kk) / 2f
+                                val oy = (bh - cs.h * kk) / 2f
+                                val fw = cs.w * kk
+                                val fh = cs.h * kk
+                                val tol = 28.dp.toPx()
+                                val c0 = crop
+                                val cl = ox + c0.l * fw
+                                val ct = oy + c0.t * fh
+                                val cr = ox + c0.r * fw
+                                val cb = oy + c0.b * fh
+                                val px = down.position.x
+                                val py = down.position.y
+                                val inX = px >= cl - tol && px <= cr + tol
+                                val inY = py >= ct - tol && py <= cb + tol
+                                val hl = abs(px - cl) < tol && inY
+                                val hr = abs(px - cr) < tol && inY
+                                val ht = abs(py - ct) < tol && inX
+                                val hb = abs(py - cb) < tol && inX
+                                val move = !(hl || hr || ht || hb) && px >= cl && px <= cr && py >= ct && py <= cb
+                                if (hl || hr || ht || hb || move) {
+                                    down.consume()
+                                    drag(down.id) { change ->
+                                        change.consume()
+                                        val dx = (change.position.x - change.previousPosition.x) / fw
+                                        val dy = (change.position.y - change.previousPosition.y) / fh
+                                        val c = crop
+                                        var l = c.l
+                                        var t2 = c.t
+                                        var r2 = c.r
+                                        var b2 = c.b
+                                        if (move) {
+                                            val w2 = r2 - l
+                                            val h2 = b2 - t2
+                                            l = (l + dx).coerceIn(0f, 1f - w2)
+                                            r2 = l + w2
+                                            t2 = (t2 + dy).coerceIn(0f, 1f - h2)
+                                            b2 = t2 + h2
+                                        } else {
+                                            if (hl) l = (l + dx).coerceIn(0f, r2 - 0.1f)
+                                            if (hr) r2 = (r2 + dx).coerceIn(l + 0.1f, 1f)
+                                            if (ht) t2 = (t2 + dy).coerceIn(0f, b2 - 0.1f)
+                                            if (hb) b2 = (b2 + dy).coerceIn(t2 + 0.1f, 1f)
+                                        }
+                                        crop = CropRect(l, t2, r2, b2)
+                                    }
+                                }
+                            }
+                        } else if (eyedropper) {
                             detectTapGestures { o ->
                                 val bmp = sample
                                 if (bmp != null) {
@@ -294,6 +389,31 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
                         render(nc, s, src, live)
                         nc.restore()
                     }
+                    if (cropMode) {
+                        val cs = canvasSize(s, src)
+                        val kk = min(size.width / cs.w, size.height / cs.h)
+                        val ox = (size.width - cs.w * kk) / 2f
+                        val oy = (size.height - cs.h * kk) / 2f
+                        val cl = ox + crop.l * cs.w * kk
+                        val ct = oy + crop.t * cs.h * kk
+                        val cr = ox + crop.r * cs.w * kk
+                        val cb = oy + crop.b * cs.h * kk
+                        val dim = Color(0x99000000)
+                        drawRect(dim, Offset(0f, 0f), Size(size.width, ct))
+                        drawRect(dim, Offset(0f, cb), Size(size.width, size.height - cb))
+                        drawRect(dim, Offset(0f, ct), Size(cl, cb - ct))
+                        drawRect(dim, Offset(cr, ct), Size(size.width - cr, cb - ct))
+                        for (i in 1..2) {
+                            val gx = cl + (cr - cl) * i / 3f
+                            val gy = ct + (cb - ct) * i / 3f
+                            drawLine(Color(0x66FFFFFF), Offset(gx, ct), Offset(gx, cb), 1.dp.toPx())
+                            drawLine(Color(0x66FFFFFF), Offset(cl, gy), Offset(cr, gy), 1.dp.toPx())
+                        }
+                        drawRect(Color.White, Offset(cl, ct), Size(cr - cl, cb - ct), style = DrawStroke(2.dp.toPx()))
+                        val hx = floatArrayOf(cl, (cl + cr) / 2f, cr, cl, cr, cl, (cl + cr) / 2f, cr)
+                        val hy = floatArrayOf(ct, ct, ct, (ct + cb) / 2f, (ct + cb) / 2f, cb, cb, cb)
+                        for (i in 0 until 8) drawCircle(Color.White, 7.dp.toPx(), Offset(hx[i], hy[i]))
+                    }
                 }
                 if (eyedropper) {
                     Row(
@@ -315,13 +435,26 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
             ) {
                 when (tool) {
                     Tool.Size -> {
-                        HRow {
-                            Ratio.values().forEach { r ->
-                                val label = if (r == Ratio.Orig) t("ratioOrig") else ratioLabel(r)
-                                Chip(s.ratio == r, label) { edit(s.copy(ratio = r)) }
+                        if (cropMode) {
+                            Text(cropText(lang, "cropHint"), color = MUTED, fontSize = 12.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { cropMode = false }, modifier = Modifier.weight(1f)) {
+                                    Text(t("cancel"))
+                                }
+                                Button(onClick = { applyCrop() }, modifier = Modifier.weight(1f)) {
+                                    Text(cropText(lang, "applyBtn"))
+                                }
                             }
+                        } else {
+                            HRow {
+                                Ratio.values().filter { it != Ratio.Free }.forEach { r ->
+                                    val label = if (r == Ratio.Orig) t("ratioOrig") else ratioLabel(r)
+                                    Chip(s.ratio == r, label) { edit(s.copy(ratio = r)) }
+                                }
+                                Chip(s.ratio == Ratio.Free, "✂️ ${cropText(lang, "manualCrop")}") { startCrop() }
+                            }
+                            Text(t("previewHint"), color = MUTED, fontSize = 11.sp)
                         }
-                        Text(t("previewHint"), color = MUTED, fontSize = 11.sp)
                     }
                     Tool.Shape -> {
                         HRow {
@@ -411,11 +544,11 @@ private fun EditorContent(lang: Lang, projectId: String, preset: String, loaded:
                 Modifier.fillMaxWidth().background(BG).horizontalScroll(rememberScrollState())
                     .padding(horizontal = 4.dp, vertical = 6.dp)
             ) {
-                ToolItem("📐", t("toolSize"), tool == Tool.Size) { tool = Tool.Size }
-                ToolItem("🔷", t("toolShape"), tool == Tool.Shape) { tool = Tool.Shape }
-                ToolItem("🎚️", t("toolAdjust"), tool == Tool.Adjust) { tool = Tool.Adjust }
-                ToolItem("🎨", t("toolFilters"), tool == Tool.Filters) { tool = Tool.Filters }
-                ToolItem("✏️", t("toolDraw"), tool == Tool.Draw) { tool = Tool.Draw }
+                ToolItem("📐", t("toolSize"), tool == Tool.Size) { selectTool(Tool.Size) }
+                ToolItem("🔷", t("toolShape"), tool == Tool.Shape) { selectTool(Tool.Shape) }
+                ToolItem("🎚️", t("toolAdjust"), tool == Tool.Adjust) { selectTool(Tool.Adjust) }
+                ToolItem("🎨", t("toolFilters"), tool == Tool.Filters) { selectTool(Tool.Filters) }
+                ToolItem("✏️", t("toolDraw"), tool == Tool.Draw) { selectTool(Tool.Draw) }
             }
         }
 
