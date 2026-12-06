@@ -56,6 +56,7 @@ object StateJson {
         return EditorState(
             shape = enumOr(o.optString("shape"), d.shape),
             ratio = enumOr(o.optString("ratio"), d.ratio),
+            freeRatio = o.optDouble("freeRatio", d.freeRatio.toDouble()).toFloat(),
             zoom = o.optDouble("zoom", d.zoom.toDouble()).toFloat(),
             rotation = o.optDouble("rotation", d.rotation.toDouble()).toFloat(),
             size = o.optDouble("size", d.size.toDouble()).toFloat(),
