@@ -9,7 +9,11 @@ const val MAX_ZOOM = 5f
 class CSize(val w: Float, val h: Float)
 
 fun canvasSize(s: EditorState, img: Bitmap): CSize {
-    val r = s.ratio.value ?: (img.width.toFloat() / img.height.toFloat())
+    val r = when (s.ratio) {
+        Ratio.Orig -> img.width.toFloat() / img.height.toFloat()
+        Ratio.Free -> s.freeRatio.coerceIn(0.1f, 10f)
+        else -> s.ratio.value ?: 1f
+    }
     return if (r >= 1f) CSize(W.toFloat(), W / r) else CSize(W * r, W.toFloat())
 }
 
