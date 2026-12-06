@@ -8,6 +8,7 @@ object StateJson {
         val o = JSONObject()
         o.put("shape", s.shape.name)
         o.put("ratio", s.ratio.name)
+        o.put("freeRatio", s.freeRatio.toDouble())
         o.put("zoom", s.zoom.toDouble())
         o.put("rotation", s.rotation.toDouble())
         o.put("size", s.size.toDouble())
