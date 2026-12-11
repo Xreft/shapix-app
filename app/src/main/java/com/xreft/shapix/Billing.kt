@@ -87,6 +87,15 @@ object Billing {
         }
     }
 
+    fun restorePurchases(activity: Activity, onResult: (String) -> Unit) {
+        if (helper == null || !ready) {
+            onResult("msgBillingUnavailable")
+            return
+        }
+        restore(activity)
+        onResult("msgRestoreChecked")
+    }
+
     fun dispose() {
         try { helper?.dispose() } catch (e: Throwable) { }
         helper = null

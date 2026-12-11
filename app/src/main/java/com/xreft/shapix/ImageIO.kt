@@ -74,7 +74,7 @@ object ImageIO {
         }
     }
 
-    fun save(ctx: Context, bmp: Bitmap, name: String, fmt: ExportFormat): Uri? {
+    fun save(ctx: Context, bmp: Bitmap, name: String, fmt: ExportFormat, quality: Int = 92): Uri? {
         return try {
             val cr = ctx.contentResolver
             val v = ContentValues().apply {
@@ -86,7 +86,7 @@ object ImageIO {
             val uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)!!
             cr.openOutputStream(uri)!!.use {
                 if (fmt == ExportFormat.Png) bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
-                else bmp.compress(Bitmap.CompressFormat.JPEG, 92, it)
+                else bmp.compress(Bitmap.CompressFormat.JPEG, quality, it)
             }
             v.clear()
             v.put(MediaStore.Images.Media.IS_PENDING, 0)
